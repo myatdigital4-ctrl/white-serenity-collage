@@ -5,6 +5,8 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
@@ -36,6 +38,8 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -43,6 +47,7 @@ import java.util.regex.Pattern;
 public class CollageNativePlugin extends Plugin {
 
     private static final Pattern NUM_TOKEN = Pattern.compile("(\\d+|\\D+)");
+    private final Map<String, String> resolvedFullCache = new ConcurrentHashMap<>();
 
     private static int compareNaturally(String a, String b) {
         Matcher ma = NUM_TOKEN.matcher(a.toLowerCase(Locale.ROOT));
@@ -84,7 +89,7 @@ public class CollageNativePlugin extends Plugin {
     @PluginMethod
     public void pickFolder(PluginCall call) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         startActivityForResult(call, intent, "handlePickFolderResult");
     }
 
@@ -139,36 +144,68 @@ public class CollageNativePlugin extends Plugin {
                     }
                 });
 
-                File cacheRoot = new File(getContext().getCacheDir(), "ws_folders/" + System.currentTimeMillis());
-                if (!cacheRoot.exists()) {
-                    cacheRoot.mkdirs();
+                // Generate tiny ~320px JPEG thumbnails using hardware subsampling (fast + low RAM!)
+                File thumbRoot = new File(getContext().getCacheDir(), "ws_thumbs/" + System.currentTimeMillis());
+                if (!thumbRoot.exists()) {
+                    thumbRoot.mkdirs();
                 }
 
                 JSArray outFiles = new JSArray();
-                byte[] buffer = new byte[32768];
                 int idx = 0;
 
                 for (String[] item : found) {
                     String docId = item[0];
                     String displayName = item[1];
                     Uri fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
-                    String safeName = (idx++) + "_" + displayName.replaceAll("[^a-zA-Z0-9._-]", "_");
-                    File outFile = new File(cacheRoot, safeName);
 
-                    try (InputStream in = resolver.openInputStream(fileUri);
-                         OutputStream out = new FileOutputStream(outFile)) {
-                        if (in == null) continue;
-                        int read;
-                        while ((read = in.read(buffer)) != -1) {
-                            out.write(buffer, 0, read);
-                        }
+                    int origW = 0;
+                    int origH = 0;
+                    try (InputStream boundsIn = resolver.openInputStream(fileUri)) {
+                        if (boundsIn == null) continue;
+                        BitmapFactory.Options boundsOpts = new BitmapFactory.Options();
+                        boundsOpts.inJustDecodeBounds = true;
+                        BitmapFactory.decodeStream(boundsIn, null, boundsOpts);
+                        origW = boundsOpts.outWidth;
+                        origH = boundsOpts.outHeight;
                     } catch (Exception ignored) {
                         continue;
                     }
 
+                    if (origW <= 0 || origH <= 0) continue;
+
+                    int sampleSize = 1;
+                    int maxSide = Math.max(origW, origH);
+                    while (maxSide / (sampleSize * 2) >= 280) {
+                        sampleSize *= 2;
+                    }
+
+                    Bitmap thumbBmp = null;
+                    try (InputStream imgIn = resolver.openInputStream(fileUri)) {
+                        if (imgIn == null) continue;
+                        BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+                        decodeOpts.inSampleSize = sampleSize;
+                        decodeOpts.inPreferredConfig = Bitmap.Config.RGB_565;
+                        thumbBmp = BitmapFactory.decodeStream(imgIn, null, decodeOpts);
+                    } catch (Exception ignored) {
+                        continue;
+                    }
+
+                    if (thumbBmp == null) continue;
+
+                    String safeName = (idx++) + "_" + displayName.replaceAll("[^a-zA-Z0-9._-]", "_") + ".jpg";
+                    File thumbFile = new File(thumbRoot, safeName);
+                    try (FileOutputStream fos = new FileOutputStream(thumbFile)) {
+                        thumbBmp.compress(Bitmap.CompressFormat.JPEG, 74, fos);
+                    } finally {
+                        thumbBmp.recycle();
+                    }
+
                     JSObject fileObj = new JSObject();
                     fileObj.put("name", displayName);
-                    fileObj.put("path", outFile.getAbsolutePath());
+                    fileObj.put("thumbPath", thumbFile.getAbsolutePath());
+                    fileObj.put("docUri", fileUri.toString());
+                    fileObj.put("width", origW);
+                    fileObj.put("height", origH);
                     outFiles.put(fileObj);
                 }
 
@@ -178,6 +215,58 @@ public class CollageNativePlugin extends Plugin {
                 call.resolve(ret);
             } catch (Exception ex) {
                 call.reject("Failed to read folder: " + ex.getMessage(), ex);
+            }
+        }).start();
+    }
+
+    /**
+     * Copies a single photo from SAF docUri to local cache ONLY when placed on canvas or exported.
+     */
+    @PluginMethod
+    public void resolveFullImage(PluginCall call) {
+        String docUriStr = call.getString("docUri", "");
+        String name = call.getString("name", "photo.jpg");
+        if (docUriStr == null || docUriStr.isEmpty()) {
+            call.reject("Missing docUri");
+            return;
+        }
+
+        String cached = resolvedFullCache.get(docUriStr);
+        if (cached != null && new File(cached).exists()) {
+            JSObject ret = new JSObject();
+            ret.put("path", cached);
+            call.resolve(ret);
+            return;
+        }
+
+        new Thread(() -> {
+            try {
+                Uri uri = Uri.parse(docUriStr);
+                File fullDir = new File(getContext().getCacheDir(), "ws_full");
+                if (!fullDir.exists()) fullDir.mkdirs();
+
+                String safeName = Math.abs(docUriStr.hashCode()) + "_" + name.replaceAll("[^a-zA-Z0-9._-]", "_");
+                File outFile = new File(fullDir, safeName);
+
+                byte[] buf = new byte[65536];
+                try (InputStream in = getContext().getContentResolver().openInputStream(uri);
+                     OutputStream out = new FileOutputStream(outFile)) {
+                    if (in == null) {
+                        call.reject("Cannot open image stream");
+                        return;
+                    }
+                    int read;
+                    while ((read = in.read(buf)) != -1) {
+                        out.write(buf, 0, read);
+                    }
+                }
+
+                resolvedFullCache.put(docUriStr, outFile.getAbsolutePath());
+                JSObject ret = new JSObject();
+                ret.put("path", outFile.getAbsolutePath());
+                call.resolve(ret);
+            } catch (Exception ex) {
+                call.reject("Resolve failed: " + ex.getMessage(), ex);
             }
         }).start();
     }

@@ -707,6 +707,41 @@ input:focus-visible {
   color: var(--accent-strong);
 }
 
+.qs-sub-label {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+}
+
+.qs-ratio-row {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+
+.qs-ratio-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--ink-muted);
+  border-radius: 5px;
+  padding: 4px 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+
+.qs-ratio-btn:hover {
+  color: var(--ink);
+  border-color: #554f46;
+}
+
+.qs-ratio-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
 /* Template Browser */
 .filter-pills {
   display: flex;

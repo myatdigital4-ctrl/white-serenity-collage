@@ -1,9 +1,11 @@
 import React from 'react'
+import { resolveCanvasFormat } from '../data/formats'
 
-export default function TemplateThumb({ template, format }) {
-  const ratio = format ? format.width / format.height : 0.8
-  const vbW = ratio >= 1 ? 64 : Math.round(64 * ratio)
-  const vbH = ratio >= 1 ? Math.round(64 / ratio) : 64
+export default function TemplateThumb({ template, formatId }) {
+  const fmt = resolveCanvasFormat(formatId, template)
+  const ratio = fmt ? fmt.width / fmt.height : 1
+  const vbW = ratio >= 1 ? 64 : Math.max(26, Math.round(64 * ratio))
+  const vbH = ratio >= 1 ? Math.max(26, Math.round(64 / ratio)) : 64
   const pad = template.equal ? 2 : 3.5
   const gap = template.equal ? 1.2 : 2
   const innerW = vbW - pad * 2

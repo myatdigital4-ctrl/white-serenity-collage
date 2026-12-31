@@ -359,6 +359,8 @@ export async function createStudioSamplePhotos() {
       id: `sample-${Date.now()}-${i}`,
       name: s.name,
       url,
+      thumbUrl: url,
+      fullUrl: url,
       img,
       width: s.width,
       height: s.height,

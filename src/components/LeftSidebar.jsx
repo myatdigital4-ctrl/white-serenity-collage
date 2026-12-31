@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react'
+import { TILE_RATIOS } from '../data/formats'
 import { QUICK_SEAMLESS_PICKS, TEMPLATES, TEMPLATE_FILTERS } from '../data/templates'
 import { extractDroppedItems, groupDirectoryInputFiles } from '../lib/folderDrop'
 import TemplateThumb from './TemplateThumb'
@@ -27,8 +28,11 @@ export default function LeftSidebar({
   usedOnCurrentPageIds,
   template,
   format,
+  formatId,
+  importProgress,
   isDesktop,
   isIOS,
+  onSelectFormat,
   onPickNativeFolders,
   onImportFolderGroups,
   onUploadFiles,
@@ -196,7 +200,11 @@ export default function LeftSidebar({
             onDragLeave={() => setDropActive(false)}
             onDrop={handleDropZoneDrop}
           >
-            <div className="dz-sub">Drop folders or JPG / PNG / WebP here</div>
+            <div className="dz-sub">
+              {importProgress
+                ? `Generating previews (${importProgress.done}/${importProgress.total})…`
+                : 'Drop folders or JPG / PNG / WebP here'}
+            </div>
           </div>
 
           {/* Folder Tabs / Organizer */}
@@ -329,7 +337,12 @@ export default function LeftSidebar({
                       onClick={() => onPhotoClick(photo.id)}
                       title={`${photo.name} (${photo.width}×${photo.height})`}
                     >
-                      <img src={photo.url} alt={photo.name} loading="lazy" />
+                      <img
+                        src={photo.thumbUrl || photo.url}
+                        alt={photo.name}
+                        loading="lazy"
+                        decoding="async"
+                      />
                       <span className="photo-orient" title={photo.orientation}>
                         {orientLabel}
                       </span>
@@ -385,11 +398,25 @@ export default function LeftSidebar({
                   type="button"
                   className={`qs-btn ${template.id === pick.id ? 'active' : ''}`}
                   onClick={() => {
-                    onSelectTemplate(pick.id, pick.formatId)
+                    onSelectTemplate(pick.id, true)
                     onCloseMobile()
                   }}
                 >
                   {pick.label}
+                </button>
+              ))}
+            </div>
+            <div className="qs-sub-label">တစ်ပုံချင်း Ratio (Tile Shape)</div>
+            <div className="qs-ratio-row">
+              {TILE_RATIOS.filter((r) => r.mode === 'tile').map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  className={`qs-ratio-btn ${formatId === r.id ? 'active' : ''}`}
+                  onClick={() => onSelectFormat(r.id)}
+                  title={r.description}
+                >
+                  {r.short}
                 </button>
               ))}
             </div>
@@ -422,7 +449,7 @@ export default function LeftSidebar({
                   }}
                 >
                   <div className="tpl-preview-box">
-                    <TemplateThumb template={tpl} format={format} />
+                    <TemplateThumb template={tpl} formatId={formatId} />
                   </div>
                   <div className="tpl-meta">
                     <span className="tpl-name">{tpl.name}</span>

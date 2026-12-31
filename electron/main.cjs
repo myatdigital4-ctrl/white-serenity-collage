@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, net, protocol, shell } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, nativeImage, net, protocol, shell } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
@@ -18,6 +18,15 @@ protocol.registerSchemesAsPrivileged([
       supportFetchAPI: true,
       corsEnabled: true,
       stream: true,
+    },
+  },
+  {
+    scheme: 'ws-thumb',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
     },
   },
 ])
@@ -61,7 +70,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
-  // Stream approved local studio images cleanly without Base64 bloat or canvas CORS taint
+  // 1. Original full-resolution photo streaming (used for 2× Retina HD export)
   protocol.handle('ws-media', async (request) => {
     try {
       const urlObj = new URL(request.url)
@@ -72,6 +81,64 @@ app.whenReady().then(() => {
         return new Response('Forbidden', { status: 403 })
       }
       return net.fetch(pathToFileURL(filePath).toString())
+    } catch {
+      return new Response('Not found', { status: 404 })
+    }
+  })
+
+  // 2. Ultra-fast native OS thumbnail/preview generator (uses Windows shell cache!)
+  protocol.handle('ws-thumb', async (request) => {
+    try {
+      const urlObj = new URL(request.url)
+      const encoded = urlObj.searchParams.get('p')
+      const maxSize = Math.min(1400, Math.max(160, parseInt(urlObj.searchParams.get('s') || '320', 10)))
+      if (!encoded) return new Response('Missing path', { status: 400 })
+      const filePath = Buffer.from(encoded, 'base64url').toString('utf8')
+      if (!isApprovedPath(filePath)) {
+        return new Response('Forbidden', { status: 403 })
+      }
+
+      let img = null
+      if (maxSize <= 512 && typeof nativeImage.createThumbnailFromPath === 'function') {
+        try {
+          img = await nativeImage.createThumbnailFromPath(filePath, {
+            width: maxSize,
+            height: maxSize,
+          })
+        } catch {
+          img = null
+        }
+      }
+
+      if (!img || img.isEmpty()) {
+        const full = nativeImage.createFromPath(filePath)
+        if (!full.isEmpty()) {
+          const sz = full.getSize()
+          if (sz.width > maxSize || sz.height > maxSize) {
+            const scale = maxSize / Math.max(sz.width, sz.height)
+            img = full.resize({
+              width: Math.max(24, Math.round(sz.width * scale)),
+              height: Math.max(24, Math.round(sz.height * scale)),
+              quality: maxSize <= 400 ? 'good' : 'better',
+            })
+          } else {
+            img = full
+          }
+        }
+      }
+
+      if (!img || img.isEmpty()) {
+        return net.fetch(pathToFileURL(filePath).toString())
+      }
+
+      const jpegBuf = img.toJPEG(maxSize <= 400 ? 74 : 86)
+      return new Response(jpegBuf, {
+        status: 200,
+        headers: {
+          'Content-Type': 'image/jpeg',
+          'Cache-Control': 'public, max-age=86400',
+        },
+      })
     } catch {
       return new Response('Not found', { status: 404 })
     }
@@ -106,7 +173,9 @@ app.whenReady().then(() => {
           const token = Buffer.from(full, 'utf8').toString('base64url')
           return {
             name,
-            url: `ws-media://local/img?p=${token}`,
+            thumbUrl: `ws-thumb://local/img?s=320&p=${token}`,
+            previewUrl: `ws-thumb://local/img?s=1200&p=${token}`,
+            fullUrl: `ws-media://local/img?p=${token}`,
           }
         })
 

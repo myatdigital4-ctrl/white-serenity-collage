@@ -58,12 +58,28 @@ export async function pickNativeFolders() {
         name: res.name || 'Gallery Folder',
         files: res.files.map((f) => ({
           name: f.name,
-          url: Capacitor.convertFileSrc(f.path),
+          thumbUrl: Capacitor.convertFileSrc(f.thumbPath || f.path),
+          previewUrl: f.path ? Capacitor.convertFileSrc(f.path) : null,
+          fullUrl: f.path ? Capacitor.convertFileSrc(f.path) : null,
+          docUri: f.docUri || null,
+          width: f.width || 0,
+          height: f.height || 0,
         })),
       },
     ]
   }
 
+  return null
+}
+
+export async function resolveAndroidFullImage(docUri, name) {
+  if (getPlatformMode() !== 'android' || !docUri) return null
+  try {
+    const res = await CollageNative.resolveFullImage({ docUri, name })
+    if (res?.path) return Capacitor.convertFileSrc(res.path)
+  } catch {
+    // Fallback
+  }
   return null
 }
 

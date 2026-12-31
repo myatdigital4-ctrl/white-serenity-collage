@@ -1,4 +1,5 @@
 import { computeImageTransform, computeLayout, isDarkHex } from './geometry'
+import { loadFullResolutionImage } from './photoLoader'
 
 function roundedRectPath(ctx, x, y, w, h, r) {
   const radius = Math.max(0, Math.min(r, w / 2, h / 2))
@@ -152,94 +153,122 @@ export async function renderCollageToCanvas({
 
   const orderedSlots = [...layout.slots].sort((a, b) => (a.elevated ? 1 : 0) - (b.elevated ? 1 : 0))
 
-  for (let i = 0; i < orderedSlots.length; i++) {
-    const slot = orderedSlots[i]
-    const { x, y, w, h } = slot.px
-    const state = slotData[slot.id]
-    const photo = state?.photoId ? photosById[state.photoId] : null
+  // Load original full-resolution images ONLY for slots present on this exported page
+  const loadedEntries = []
+  const resolvedImgs = {}
+  for (const slot of orderedSlots) {
+    const pid = slotData[slot.id]?.photoId
+    if (pid && photosById[pid] && !resolvedImgs[pid]) {
+      const entry = await loadFullResolutionImage(photosById[pid])
+      resolvedImgs[pid] = entry.img
+      loadedEntries.push(entry)
+    }
+  }
 
-    if (useFeather && photo && photo.img) {
-      const featherPx = Math.round((edgeBlend / 100) * Math.min(w, h) * 0.9)
-      drawFeatheredSlot(ctx, {
-        x,
-        y,
-        w,
-        h,
-        edges: slot.edges,
-        photo,
-        state,
-        featherPx,
-      })
-    } else {
-      ctx.save()
-      roundedRectPath(ctx, x, y, w, h, scaledRadius)
-      ctx.clip()
+  try {
+    for (let i = 0; i < orderedSlots.length; i++) {
+      const slot = orderedSlots[i]
+      const { x, y, w, h } = slot.px
+      const state = slotData[slot.id]
+      const basePhoto = state?.photoId ? photosById[state.photoId] : null
+      const loadedImg = state?.photoId ? resolvedImgs[state.photoId] : null
+      const photo =
+        basePhoto && loadedImg
+          ? {
+              ...basePhoto,
+              img: loadedImg,
+              width: loadedImg.naturalWidth || basePhoto.width,
+              height: loadedImg.naturalHeight || basePhoto.height,
+            }
+          : null
 
-      if (photo && photo.img) {
-        const t = computeImageTransform({
-          slotW: w,
-          slotH: h,
-          imgW: photo.width,
-          imgH: photo.height,
-          transform: state,
+      if (useFeather && photo && photo.img) {
+        const featherPx = Math.round((edgeBlend / 100) * Math.min(w, h) * 0.9)
+        drawFeatheredSlot(ctx, {
+          x,
+          y,
+          w,
+          h,
+          edges: slot.edges,
+          photo,
+          state,
+          featherPx,
         })
-
-        ctx.save()
-        ctx.translate(x + w / 2, y + h / 2)
-        ctx.rotate(t.rad)
-        ctx.translate(t.shiftX, t.shiftY)
-        ctx.scale(t.scale * t.flipX, t.scale * t.flipY)
-        ctx.drawImage(photo.img, -photo.width / 2, -photo.height / 2, photo.width, photo.height)
-        ctx.restore()
       } else {
-        ctx.fillStyle = darkPaper ? 'rgba(255,255,255,0.06)' : 'rgba(40,38,32,0.05)'
-        ctx.fillRect(x, y, w, h)
-      }
-      ctx.restore()
-    }
-
-    // Before / After label pill
-    const showBadge = beforeAfterLabels?.enabled && (slot.defaultBadge || i < 2)
-    if (showBadge) {
-      const badgeText =
-        slot.defaultBadge === 'BEFORE' || i === 0
-          ? beforeAfterLabels.beforeText || 'BEFORE'
-          : beforeAfterLabels.afterText || 'AFTER'
-
-      if (badgeText.trim()) {
-        const fontSize = Math.round(Math.min(canvasW, canvasH) * 0.022)
-        ctx.font = `600 ${fontSize}px "Inter", "Noto Sans Myanmar", sans-serif`
-        const textW = ctx.measureText(badgeText).width
-        const padX = fontSize * 0.85
-        const pillW = textW + padX * 2
-        const pillH = fontSize * 1.95
-        const margin = Math.round(Math.min(w, h) * 0.055)
-        const px = x + margin
-        const py = y + h - pillH - margin
-
         ctx.save()
-        roundedRectPath(ctx, px, py, pillW, pillH, pillH / 2)
-        ctx.fillStyle = 'rgba(20, 19, 17, 0.72)'
-        ctx.fill()
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)'
-        ctx.lineWidth = Math.max(1, scale)
-        ctx.stroke()
+        roundedRectPath(ctx, x, y, w, h, scaledRadius)
+        ctx.clip()
 
-        ctx.fillStyle = '#FAF8F3'
-        ctx.textAlign = 'center'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(badgeText, px + pillW / 2, py + pillH / 2 + scale * 0.5)
+        if (photo && photo.img) {
+          const t = computeImageTransform({
+            slotW: w,
+            slotH: h,
+            imgW: photo.width,
+            imgH: photo.height,
+            transform: state,
+          })
+
+          ctx.save()
+          ctx.translate(x + w / 2, y + h / 2)
+          ctx.rotate(t.rad)
+          ctx.translate(t.shiftX, t.shiftY)
+          ctx.scale(t.scale * t.flipX, t.scale * t.flipY)
+          ctx.drawImage(photo.img, -photo.width / 2, -photo.height / 2, photo.width, photo.height)
+          ctx.restore()
+        } else {
+          ctx.fillStyle = darkPaper ? 'rgba(255,255,255,0.06)' : 'rgba(40,38,32,0.05)'
+          ctx.fillRect(x, y, w, h)
+        }
+        ctx.restore()
+      }
+
+      // Before / After label pill
+      const showBadge = beforeAfterLabels?.enabled && (slot.defaultBadge || i < 2)
+      if (showBadge) {
+        const badgeText =
+          slot.defaultBadge === 'BEFORE' || i === 0
+            ? beforeAfterLabels.beforeText || 'BEFORE'
+            : beforeAfterLabels.afterText || 'AFTER'
+
+        if (badgeText.trim()) {
+          const fontSize = Math.round(Math.min(canvasW, canvasH) * 0.022)
+          ctx.font = `600 ${fontSize}px "Inter", "Noto Sans Myanmar", sans-serif`
+          const textW = ctx.measureText(badgeText).width
+          const padX = fontSize * 0.85
+          const pillW = textW + padX * 2
+          const pillH = fontSize * 1.95
+          const margin = Math.round(Math.min(w, h) * 0.055)
+          const px = x + margin
+          const py = y + h - pillH - margin
+
+          ctx.save()
+          roundedRectPath(ctx, px, py, pillW, pillH, pillH / 2)
+          ctx.fillStyle = 'rgba(20, 19, 17, 0.72)'
+          ctx.fill()
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)'
+          ctx.lineWidth = Math.max(1, scale)
+          ctx.stroke()
+
+          ctx.fillStyle = '#FAF8F3'
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(badgeText, px + pillW / 2, py + pillH / 2 + scale * 0.5)
+          ctx.restore()
+        }
+      }
+
+      if (scaledBorder > 0 && !useFeather) {
+        ctx.save()
+        roundedRectPath(ctx, x, y, w, h, scaledRadius)
+        ctx.strokeStyle = darkPaper ? 'rgba(250, 248, 243, 0.22)' : 'rgba(40, 38, 32, 0.14)'
+        ctx.lineWidth = scaledBorder
+        ctx.stroke()
         ctx.restore()
       }
     }
-
-    if (scaledBorder > 0 && !useFeather) {
-      ctx.save()
-      roundedRectPath(ctx, x, y, w, h, scaledRadius)
-      ctx.strokeStyle = darkPaper ? 'rgba(250, 248, 243, 0.22)' : 'rgba(40, 38, 32, 0.14)'
-      ctx.lineWidth = scaledBorder
-      ctx.stroke()
-      ctx.restore()
+  } finally {
+    for (const entry of loadedEntries) {
+      try { entry.cleanup() } catch {}
     }
   }
 

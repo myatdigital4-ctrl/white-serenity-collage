@@ -1,72 +1,73 @@
-export const FORMATS = [
+/**
+ * Tile Aspect Ratios & Canvas Dimension Calculator.
+ * Selecting a Tile Ratio (e.g. 2:3, 5:7, 4:3, 1:1) guarantees EVERY individual photo tile
+ * inside equal grids (2×2, 2×3, 3×2, 3×3, 3×4, 4×3, etc.) has that exact proportion!
+ * Also supports fixed full-canvas presets like 9:16 Story.
+ */
+
+export const TILE_RATIOS = [
   {
-    id: 'ig-square',
-    name: 'Square',
+    id: 'tile-1x1',
     short: '1:1',
-    category: 'Social',
-    width: 1200,
-    height: 1200,
-    description: '1:1 square — exact square tiles for 2×2 & 3×3',
-    safeGuide: null,
+    name: 'Square',
+    mode: 'tile',
+    w: 1,
+    h: 1,
+    description: 'Each photo tile is exact 1:1 square',
   },
   {
-    id: 'grid-3x4',
-    name: 'Grid',
-    short: '3:4',
-    category: 'Social',
-    width: 1080,
-    height: 1440,
-    description: '3:4 portrait — exact square tiles for 3×4 (12-up)',
-    safeGuide: null,
-  },
-  {
-    id: 'ig-portrait',
-    name: 'IG',
-    short: '4:5',
-    category: 'Social',
-    width: 1080,
-    height: 1350,
-    description: 'Instagram & Facebook 4:5 vertical post',
-    safeGuide: null,
-  },
-  {
-    id: 'dslr-portrait',
-    name: 'Tall',
+    id: 'tile-2x3',
     short: '2:3',
-    category: 'Social',
-    width: 1200,
-    height: 1800,
-    description: '2:3 vertical — exact square tiles for 2×3 (6-up)',
-    safeGuide: null,
+    name: 'DSLR',
+    mode: 'tile',
+    w: 2,
+    h: 3,
+    description: 'Each photo tile is exact 2:3 DSLR portrait (zero head crop)',
   },
   {
-    id: 'dslr-landscape',
-    name: 'Wide',
-    short: '3:2',
-    category: 'Social',
-    width: 1800,
-    height: 1200,
-    description: '3:2 landscape — exact square tiles for 3×2 (6-up)',
-    safeGuide: null,
+    id: 'tile-5x7',
+    short: '5:7',
+    name: 'Print',
+    mode: 'tile',
+    w: 5,
+    h: 7,
+    description: 'Each photo tile is exact 5:7 studio portrait ratio',
   },
   {
-    id: 'grid-4x3',
-    name: 'Wide',
+    id: 'tile-4x3',
     short: '4:3',
-    category: 'Social',
-    width: 1440,
-    height: 1080,
-    description: '4:3 landscape — exact square tiles for 4×3 (12-up)',
-    safeGuide: null,
+    name: 'Classic',
+    mode: 'tile',
+    w: 4,
+    h: 3,
+    description: 'Each photo tile is exact 4:3 horizontal frame',
   },
   {
-    id: 'ig-story',
-    name: 'Story',
+    id: 'tile-4x5',
+    short: '4:5',
+    name: 'IG',
+    mode: 'tile',
+    w: 4,
+    h: 5,
+    description: 'Each photo tile is exact 4:5 Instagram portrait',
+  },
+  {
+    id: 'tile-3x2',
+    short: '3:2',
+    name: 'Wide',
+    mode: 'tile',
+    w: 3,
+    h: 2,
+    description: 'Each photo tile is exact 3:2 DSLR landscape',
+  },
+  {
+    id: 'canvas-9x16',
     short: '9:16',
-    category: 'Social',
+    name: 'Story',
+    mode: 'canvas',
     width: 1080,
     height: 1920,
-    description: 'Instagram, Facebook & TikTok vertical story',
+    description: 'Fixed 9:16 vertical Story / Reels canvas',
     safeGuide: {
       type: 'story',
       topRatio: 0.13,
@@ -75,6 +76,53 @@ export const FORMATS = [
     },
   },
 ]
+
+// Backwards-compatible alias for components expecting FORMATS
+export const FORMATS = TILE_RATIOS
+
+/**
+ * Resolve exact pixel dimensions for a page given its selected format/tileRatio & template.
+ * Keeps the long edge at 1440px (1×) so 2× Retina HD exports at 2880px crisp studio resolution.
+ */
+export function resolveCanvasFormat(formatId, template) {
+  const preset = TILE_RATIOS.find((f) => f.id === formatId) || TILE_RATIOS[0]
+
+  if (preset.mode === 'canvas') {
+    return {
+      ...preset,
+      width: preset.width,
+      height: preset.height,
+    }
+  }
+
+  const cols = template?.cols || 1
+  const rows = template?.rows || 1
+  const totalWUnits = cols * preset.w
+  const totalHUnits = rows * preset.h
+  const aspect = totalWUnits / Math.max(0.01, totalHUnits)
+
+  const baseLongEdge = 1440
+  let width
+  let height
+  if (aspect >= 1) {
+    width = baseLongEdge
+    height = Math.round(baseLongEdge / aspect)
+  } else {
+    height = baseLongEdge
+    width = Math.round(baseLongEdge * aspect)
+  }
+
+  // Round to even pixels cleanly
+  width = Math.max(400, Math.round(width / 2) * 2)
+  height = Math.max(400, Math.round(height / 2) * 2)
+
+  return {
+    ...preset,
+    width,
+    height,
+    tileLabel: template?.cols && template?.rows ? `${preset.short} per tile` : preset.short,
+  }
+}
 
 export const PAPER_SWATCHES = [
   { id: 'ws-cream', name: 'Serenity Cream', hex: '#FAF8F3' },

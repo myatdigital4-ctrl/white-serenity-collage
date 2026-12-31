@@ -80,7 +80,7 @@ export default function RightInspector({
         {selectedSlotId && selectedPhoto ? (
           <div className="insp-stack">
             <div className="selected-file-row">
-              <img src={selectedPhoto.url} alt="" className="mini-thumb" />
+              <img src={selectedPhoto.thumbUrl || selectedPhoto.url} alt="" className="mini-thumb" />
               <div className="file-meta">
                 <div className="file-name">{selectedPhoto.name}</div>
                 <div className="file-dims">

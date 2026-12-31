@@ -1,11 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { DEFAULT_BRANDING, DEFAULT_STYLE_PRESETS, FORMATS } from './data/formats'
+import { DEFAULT_BRANDING, DEFAULT_STYLE_PRESETS, FORMATS, resolveCanvasFormat } from './data/formats'
 import { TEMPLATES } from './data/templates'
-import { analyzeImageFocalPoint, matchPhotosToSlots } from './lib/faceFit'
+import { matchPhotosToSlots } from './lib/faceFit'
 import { computeFaceSafeOffsets, computeLayout } from './lib/geometry'
 import { createStudioSamplePhotos } from './lib/samplePhotos'
 import { exportCollageBlob } from './lib/exportCanvas'
 import { sortNamesNaturally } from './lib/folderDrop'
+import {
+  createFastPhotoFromFile,
+  createFastPhotoFromNative,
+  ensureCanvasPreviewUrl,
+  mapWithConcurrency,
+  revokePhotoUrls,
+} from './lib/photoLoader'
 import {
   canUseWebFileShare,
   getPlatformMode,
@@ -42,7 +49,7 @@ function createPage(overrides = {}) {
   const id = `page-${Date.now()}-${pageSeq++}`
   return {
     id,
-    formatId: 'ig-square',
+    formatId: 'tile-1x1',
     templateId: 'nine-equal-3x3',
     slotData: {},
     background: '#111110',
@@ -81,36 +88,6 @@ function loadSavedPresets() {
   }
 }
 
-async function loadImageFromSource({ url, name, folderId, isObjectUrl = false }) {
-  const img = new Image()
-  img.crossOrigin = 'anonymous'
-  await new Promise((resolve, reject) => {
-    img.onload = resolve
-    img.onerror = reject
-    img.src = url
-  })
-  const analysis = await analyzeImageFocalPoint(img)
-  return {
-    id: `photo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    name,
-    url,
-    img,
-    folderId,
-    width: img.naturalWidth,
-    height: img.naturalHeight,
-    orientation: analysis.orientation,
-    focalX: analysis.focalX,
-    focalY: analysis.focalY,
-    focalMethod: analysis.method,
-    isObjectUrl,
-  }
-}
-
-async function loadImageFile(file, folderId) {
-  const url = URL.createObjectURL(file)
-  return loadImageFromSource({ url, name: file.name, folderId, isObjectUrl: true })
-}
-
 export default function App() {
   const platformMode = getPlatformMode() // 'desktop' | 'android' | 'web'
   const desktopApi = typeof window !== 'undefined' ? window.wsDesktop : null
@@ -131,6 +108,7 @@ export default function App() {
   const [showSafeGuides, setShowSafeGuides] = useState(true)
   const [lightTable, setLightTable] = useState(false)
   const [stylePresets, setStylePresets] = useState(loadSavedPresets)
+  const [importProgress, setImportProgress] = useState(null) // { done, total } | null
 
   // Export panel state
   const [exportOpen, setExportOpen] = useState(false)
@@ -167,7 +145,7 @@ export default function App() {
   useEffect(() => {
     return () => {
       for (const p of photosRef.current) {
-        if (p.isObjectUrl) URL.revokeObjectURL(p.url)
+        revokePhotoUrls(p)
       }
     }
   }, [])
@@ -180,14 +158,14 @@ export default function App() {
   const docRef = useRef(doc)
   docRef.current = doc
 
-  const format = useMemo(
-    () => FORMATS.find((f) => f.id === doc.formatId) || FORMATS[0],
-    [doc.formatId]
-  )
-
   const template = useMemo(
     () => TEMPLATES.find((t) => t.id === doc.templateId) || TEMPLATES[0],
     [doc.templateId]
+  )
+
+  const format = useMemo(
+    () => resolveCanvasFormat(doc.formatId, template),
+    [doc.formatId, template]
   )
 
   const photosById = useMemo(() => {
@@ -204,6 +182,38 @@ export default function App() {
     }
     return set
   }, [doc.slotData, template.slots])
+
+  // Lazily upgrade photos placed on the active page to crisp ~1200px screen previews
+  useEffect(() => {
+    let cancelled = false
+    const idsToUpgrade = Array.from(usedOnCurrentPageIds).filter((pid) => {
+      const p = photosById[pid]
+      return p && !p.isSample && p.url === p.thumbUrl && (p.file || p.docUri)
+    })
+    if (!idsToUpgrade.length) return
+
+    ;(async () => {
+      const upgrades = {}
+      for (const pid of idsToUpgrade) {
+        if (cancelled) return
+        const p = photosById[pid]
+        if (!p) continue
+        const nextUrl = await ensureCanvasPreviewUrl(p)
+        if (nextUrl && nextUrl !== p.url) {
+          upgrades[pid] = nextUrl
+        }
+      }
+      if (!cancelled && Object.keys(upgrades).length > 0) {
+        setPhotos((prev) =>
+          prev.map((p) => (upgrades[p.id] ? { ...p, url: upgrades[p.id] } : p))
+        )
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [usedOnCurrentPageIds, photosById])
 
   const usedPhotoIds = useMemo(() => {
     const set = new Set()
@@ -300,8 +310,8 @@ export default function App() {
   }, [])
 
   const getComputedSlots = useCallback((targetPage) => {
-    const fmt = FORMATS.find((f) => f.id === targetPage.formatId) || FORMATS[0]
     const tpl = TEMPLATES.find((t) => t.id === targetPage.templateId) || TEMPLATES[0]
+    const fmt = resolveCanvasFormat(targetPage.formatId, tpl)
     return computeLayout({
       canvasW: fmt.width,
       canvasH: fmt.height,
@@ -431,7 +441,7 @@ export default function App() {
         photosRef.current.filter((p) => p.folderId === folderId).map((p) => p.id)
       )
       for (const p of photosRef.current) {
-        if (p.folderId === folderId && p.isObjectUrl) URL.revokeObjectURL(p.url)
+        if (p.folderId === folderId) revokePhotoUrls(p)
       }
       setFolders((prev) => prev.filter((f) => f.id !== folderId))
       setPhotos((prev) => prev.filter((p) => p.folderId !== folderId))
@@ -548,37 +558,57 @@ export default function App() {
     [getComputedSlots, buildFaceSafeSlotEntry, mutateDeck, showToast]
   )
 
-  // --- PHOTO & FOLDER IMPORT ---
+  // --- FAST PREVIEW PHOTO & FOLDER IMPORT (Concurrent Thumbnail Stream) ---
   const handleImportFolderGroups = useCallback(
     async (groups) => {
       if (!groups || !groups.length) return
+      const queue = []
       let lastFolderId = null
-      let totalLoaded = 0
-      const allNewPhotos = []
 
       for (const group of groups) {
         const fid = ensureFolder(group.name)
         lastFolderId = fid
         const sortedFiles = [...group.files].sort((a, b) => sortNamesNaturally(a.name, b.name))
         for (const file of sortedFiles) {
-          try {
-            const item = await loadImageFile(file, fid)
-            allNewPhotos.push(item)
-            totalLoaded++
-          } catch {
-            // Skip unreadable
-          }
+          queue.push({ file, fid })
         }
       }
 
-      if (!totalLoaded) return
-      const nextPhotos = [...photosRef.current, ...allNewPhotos]
-      photosRef.current = nextPhotos
-      setPhotos(nextPhotos)
+      if (!queue.length) return
       if (lastFolderId) setActiveFolderId(lastFolderId)
       setLeftTab('photos')
+      setImportProgress({ done: 0, total: queue.length })
 
-      // If current page is empty, auto-fill from the newly imported folder
+      let doneCount = 0
+      const pendingBatch = []
+      const flushBatch = () => {
+        if (!pendingBatch.length) return
+        const chunk = pendingBatch.splice(0, pendingBatch.length)
+        setPhotos((prev) => {
+          const next = [...prev, ...chunk]
+          photosRef.current = next
+          return next
+        })
+      }
+
+      const allNewPhotos = await mapWithConcurrency(
+        queue,
+        6,
+        ({ file, fid }) => createFastPhotoFromFile(file, fid),
+        (item) => {
+          doneCount++
+          pendingBatch.push(item)
+          if (pendingBatch.length >= 4 || doneCount === queue.length) {
+            flushBatch()
+            setImportProgress({ done: doneCount, total: queue.length })
+          }
+        }
+      )
+      flushBatch()
+      setImportProgress(null)
+
+      if (!allNewPhotos.length) return
+
       const curPage = docRef.current
       const computedSlots = getComputedSlots(curPage)
       const hasAnyPlaced = computedSlots.some((s) => curPage.slotData[s.id]?.photoId)
@@ -588,51 +618,77 @@ export default function App() {
       }
 
       showToast(
-        `Imported ${groups.length} folder${groups.length > 1 ? 's' : ''} (${totalLoaded} photos)`
+        `Loaded ${groups.length} folder${groups.length > 1 ? 's' : ''} (${allNewPhotos.length} fast previews)`
       )
     },
     [ensureFolder, getComputedSlots, runSmartFill, showToast]
   )
 
-  // Native multi-folder picker (Electron Windows OR Android Storage Access Framework)
+  // Native multi-folder picker (Electron OS native thumbnails OR Android BitmapFactory subsampled previews!)
   const handlePickNativeFolders = useCallback(async () => {
     try {
       const result = await pickNativeFolders()
       if (!result || !result.length) return
 
+      const queue = []
       let lastFolderId = null
-      let totalLoaded = 0
-      const allNewPhotos = []
 
       for (const folder of result) {
         const fid = ensureFolder(folder.name)
         lastFolderId = fid
         for (const file of folder.files) {
-          try {
-            const item = await loadImageFromSource({
-              url: file.url,
-              name: file.name,
-              folderId: fid,
-              isObjectUrl: false,
-            })
-            allNewPhotos.push(item)
-            totalLoaded++
-          } catch {
-            // Skip unreadable image
-          }
+          queue.push({ file, fid })
         }
       }
 
-      if (!totalLoaded) {
+      if (!queue.length) {
         showToast('No supported images found in selected folder')
         return
       }
 
-      const nextPhotos = [...photosRef.current, ...allNewPhotos]
-      photosRef.current = nextPhotos
-      setPhotos(nextPhotos)
       if (lastFolderId) setActiveFolderId(lastFolderId)
       setLeftTab('photos')
+      setImportProgress({ done: 0, total: queue.length })
+
+      let doneCount = 0
+      const pendingBatch = []
+      const flushBatch = () => {
+        if (!pendingBatch.length) return
+        const chunk = pendingBatch.splice(0, pendingBatch.length)
+        setPhotos((prev) => {
+          const next = [...prev, ...chunk]
+          photosRef.current = next
+          return next
+        })
+      }
+
+      const allNewPhotos = await mapWithConcurrency(
+        queue,
+        8,
+        ({ file, fid }) =>
+          createFastPhotoFromNative({
+            name: file.name,
+            folderId: fid,
+            thumbUrl: file.thumbUrl || file.url,
+            previewUrl: file.previewUrl || file.url,
+            fullUrl: file.fullUrl || file.url,
+            docUri: file.docUri,
+            width: file.width,
+            height: file.height,
+          }),
+        (item) => {
+          doneCount++
+          pendingBatch.push(item)
+          if (pendingBatch.length >= 6 || doneCount === queue.length) {
+            flushBatch()
+            setImportProgress({ done: doneCount, total: queue.length })
+          }
+        }
+      )
+      flushBatch()
+      setImportProgress(null)
+
+      if (!allNewPhotos.length) return
 
       const curPage = docRef.current
       const computedSlots = getComputedSlots(curPage)
@@ -643,9 +699,10 @@ export default function App() {
       }
 
       showToast(
-        `Imported ${result.length} folder${result.length > 1 ? 's' : ''} (${totalLoaded} photos)`
+        `Loaded ${result.length} folder${result.length > 1 ? 's' : ''} (${allNewPhotos.length} previews)`
       )
     } catch {
+      setImportProgress(null)
       showToast('Could not open folder — try Add Photos instead')
     }
   }, [ensureFolder, getComputedSlots, runSmartFill, showToast])
@@ -661,15 +718,18 @@ export default function App() {
         preferredFolderId ||
         (activeFolderId !== 'all' ? activeFolderId : ensureFolder('Studio Photos'))
 
-      const loaded = []
-      for (const file of valid) {
-        try {
-          const item = await loadImageFile(file, folderId)
-          loaded.push(item)
-        } catch {
-          // Skip unreadable
+      setImportProgress({ done: 0, total: valid.length })
+      let doneCount = 0
+      const loaded = await mapWithConcurrency(
+        valid,
+        6,
+        (file) => createFastPhotoFromFile(file, folderId),
+        () => {
+          doneCount++
+          setImportProgress({ done: doneCount, total: valid.length })
         }
-      }
+      )
+      setImportProgress(null)
       if (!loaded.length) return
 
       const nextPhotos = [...photosRef.current, ...loaded]
@@ -738,7 +798,7 @@ export default function App() {
 
   // --- TEMPLATE & FORMAT SWITCHING ---
   const handleSelectTemplate = useCallback(
-    (nextTemplateId, forceSeamlessFormatId = null) => {
+    (nextTemplateId, forceSeamless = false) => {
       const nextTpl = TEMPLATES.find((t) => t.id === nextTemplateId)
       if (!nextTpl) return
 
@@ -749,13 +809,10 @@ export default function App() {
           .filter((id) => id && photosById[id])
           .map((id) => photosById[id])
 
-        const nextFormatId = forceSeamlessFormatId || nextTpl.squareFormatId || prev.formatId
-
         const draftDoc = {
           ...prev,
-          formatId: nextFormatId,
           templateId: nextTemplateId,
-          ...(forceSeamlessFormatId
+          ...(forceSeamless
             ? { padding: 0, gap: 0, radius: 0, innerBorder: 0, edgeBlend: 0 }
             : {}),
           beforeAfterLabels: nextTpl.isBeforeAfter
@@ -1084,7 +1141,7 @@ export default function App() {
   const handleDeletePhoto = useCallback(
     (photoId) => {
       const target = photosRef.current.find((p) => p.id === photoId)
-      if (target?.isObjectUrl) URL.revokeObjectURL(target.url)
+      if (target) revokePhotoUrls(target)
       setPhotos((prev) => prev.filter((p) => p.id !== photoId))
       mutateDeck((prev) => ({
         ...prev,
@@ -1108,7 +1165,7 @@ export default function App() {
     (folderId) => {
       if (folderId === 'all') {
         for (const p of photosRef.current) {
-          if (p.isObjectUrl) URL.revokeObjectURL(p.url)
+          revokePhotoUrls(p)
         }
         setPhotos([])
         setFolders([])
@@ -1253,8 +1310,8 @@ export default function App() {
 
   // --- SINGLE & BATCH MULTI-PAGE EXPORT ---
   const renderPageToBlob = async (page) => {
-    const pageFmt = FORMATS.find((f) => f.id === page.formatId) || FORMATS[0]
     const pageTpl = TEMPLATES.find((t) => t.id === page.templateId) || TEMPLATES[0]
+    const pageFmt = resolveCanvasFormat(page.formatId, pageTpl)
     return exportCollageBlob(
       {
         format: pageFmt,
@@ -1803,8 +1860,11 @@ export default function App() {
           usedOnCurrentPageIds={usedOnCurrentPageIds}
           template={template}
           format={format}
+          formatId={doc.formatId}
+          importProgress={importProgress}
           isDesktop={hasNativeFolderPicker}
           isIOS={isIOS}
+          onSelectFormat={handleSelectFormat}
           onPickNativeFolders={handlePickNativeFolders}
           onImportFolderGroups={handleImportFolderGroups}
           onUploadFiles={handleUploadFiles}

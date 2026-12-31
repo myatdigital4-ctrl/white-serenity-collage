@@ -643,7 +643,7 @@ export default function CollageStage({
       {/* Bottom Floating Stage Status Pill */}
       <div className="stage-footer-pill">
         <span className="pill-dim">
-          {format.width} × {format.height} px
+          {format.width} × {format.height} px{format.tileLabel ? ` · ${format.tileLabel}` : ''}
         </span>
         <span className="pill-sep" />
         <span className="pill-hint">Drag to pan · Scroll to zoom · Drag ⇄ to swap</span>

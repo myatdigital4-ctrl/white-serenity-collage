@@ -83,7 +83,7 @@ export default function PageStrip({
                       }}
                     >
                       {photo ? (
-                        <img src={photo.url} alt="" draggable={false} />
+                        <img src={photo.thumbUrl || photo.url} alt="" draggable={false} decoding="async" />
                       ) : (
                         <span className="page-mini-empty" />
                       )}
