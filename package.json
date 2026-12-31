@@ -1,0 +1,61 @@
+{
+  "name": "white-serenity-collage-studio",
+  "private": true,
+  "version": "1.0.0",
+  "description": "White Serenity Studio — Seamless Photo Collage & Multi-Page Studio App",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "make-icon": "node scripts/make-icon.mjs",
+    "desktop": "vite build && electron .",
+    "desktop:build": "node scripts/make-icon.mjs && vite build && electron-builder --win portable dir",
+    "android:sync": "vite build && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/cli": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.1",
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12",
+    "vite": "^5.4.0"
+  },
+  "build": {
+    "appId": "com.whiteserenitystudio.collagestudio",
+    "productName": "White Serenity Collage Studio",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "build/icon.ico",
+      "build/icon.png",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        },
+        {
+          "target": "dir",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "portable": {
+      "artifactName": "White Serenity Collage Studio.exe"
+    }
+  }
+}

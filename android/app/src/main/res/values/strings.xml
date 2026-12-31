@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">WS Collage</string>
+    <string name="title_activity_main">WS Collage</string>
+    <string name="package_name">com.whiteserenitystudio.collage</string>
+    <string name="custom_url_scheme">com.whiteserenitystudio.collage</string>
+</resources>

@@ -1,0 +1,12 @@
+{
+  "appId": "com.whiteserenitystudio.collage",
+  "appName": "WS Collage",
+  "webDir": "dist",
+  "backgroundColor": "#151514",
+  "android": {
+    "backgroundColor": "#151514",
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  }
+}
